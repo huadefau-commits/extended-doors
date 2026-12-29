@@ -1,0 +1,188 @@
+plugins {
+    id 'eclipse'
+    id 'idea'
+    id 'maven-publish'
+    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+}
+
+version = mod_version
+group = mod_group_id
+
+base {
+    archivesName = 'extended-doors'
+}
+
+// Mojang ships Java 17 to end users in 1.18+, so your mod should target Java 17.
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+println "Java: ${System.getProperty 'java.version'}, JVM: ${System.getProperty 'java.vm.version'} (${System.getProperty 'java.vendor'}), Arch: ${System.getProperty 'os.arch'}"
+minecraft {
+
+    mappings channel: mapping_channel, version: mapping_version
+
+    
+    copyIdeResources = true
+
+    
+    runs {
+        
+        configureEach {
+            workingDirectory project.file('run')
+
+            property 'mixin.env.remapRefMap', 'true'
+            property 'mixin.env.refMapRemappingFile', file("$buildDir/mappings/srg-to-official.srg").absolutePath
+            args '--mixin', 'modelextension.mixins.json'
+
+        
+            property 'forge.logging.markers', 'REGISTRIES'
+
+        
+            property 'forge.logging.console.level', 'debug'
+
+            mods {
+                "${mod_id}" {
+                    source sourceSets.main
+                }
+            }
+        }
+
+        client {
+            
+            property 'forge.enabledGameTestNamespaces', mod_id
+        }
+
+        server {
+            property 'forge.enabledGameTestNamespaces', mod_id
+            args '--nogui'
+        }
+
+        
+        gameTestServer {
+            property 'forge.enabledGameTestNamespaces', mod_id
+        }
+
+        data {
+            
+            workingDirectory project.file('run-data')
+
+            
+            args '--mod', mod_id, '--all', '--output', file('src/generated/resources/'), '--existing', file('src/main/resources/')
+        }
+    }
+}
+
+
+sourceSets.main.resources { srcDir 'src/generated/resources' }
+
+repositories {
+    flatDir {
+        dirs 'dev-runtime'
+    }
+}
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+    compileOnly fg.deobf("local:create:0.5.1.j")
+    runtimeOnly fg.deobf("local:trainutilities:2.3.1")
+    runtimeOnly fg.deobf("local:create:0.5.1.j")
+    runtimeOnly fg.deobf("local:architectury:9.2.14")
+}
+
+def devMappings = layout.buildDirectory.file('createMcpToSrg/output.tsrg')
+def devRefmapMappings = layout.buildDirectory.file('mappings/srg-to-official.srg')
+
+tasks.register('generateDevRefmapMappings') {
+    dependsOn 'createMcpToSrg'
+    inputs.file devMappings
+    outputs.file devRefmapMappings
+
+    doLast {
+        def source = devMappings.get().asFile
+        def destination = devRefmapMappings.get().asFile
+        destination.parentFile.mkdirs()
+
+        destination.withWriter('UTF-8') { writer ->
+            def namedClass = null
+            def srgClass = null
+
+            source.eachLine { line ->
+                if (!line.startsWith('\t')) {
+                    def parts = line.trim().split(/\s+/)
+                    if (parts.length >= 2 && parts[0] != 'tsrg2') {
+                        namedClass = parts[0]
+                        srgClass = parts[1]
+                    }
+                    return
+                }
+
+                if (namedClass == null) {
+                    return
+                }
+
+                def parts = line.trim().split(/\s+/)
+                if (parts.length == 2 && parts[1] != parts[0] && parts[0] != 'static') {
+                    writer.println("FD: ${srgClass}/${parts[1]} ${namedClass}/${parts[0]}")
+                } else if (parts.length >= 3 && parts[1].startsWith('(') && parts[2] != parts[0]) {
+                    writer.println("MD: ${srgClass}/${parts[2]} ${parts[1]} ${namedClass}/${parts[0]} ${parts[1]}")
+                }
+            }
+        }
+    }
+}
+
+tasks.matching { it.name in ['runClient', 'runServer', 'runGameTestServer', 'runData'] }.configureEach {
+    dependsOn 'generateDevRefmapMappings'
+}
+
+
+tasks.named('processResources', ProcessResources).configure {
+    var replaceProperties = [
+            minecraft_version: minecraft_version, minecraft_version_range: minecraft_version_range,
+            forge_version: forge_version, forge_version_range: forge_version_range,
+            loader_version_range: loader_version_range,
+            mod_id: mod_id, mod_name: mod_name, mod_license: mod_license, mod_version: mod_version,
+            mod_authors: mod_authors, mod_description: mod_description,
+    ]
+    inputs.properties replaceProperties
+
+    filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
+        expand replaceProperties + [project: project]
+    }
+}
+
+
+tasks.named('jar', Jar).configure {
+    manifest {
+        attributes([
+                'Specification-Title'     : mod_id,
+                'Specification-Vendor'    : mod_authors,
+                'Specification-Version'   : '1', // We are version 1 of ourselves
+                'Implementation-Title'    : project.name,
+                'Implementation-Version'  : project.jar.archiveVersion,
+                'Implementation-Vendor'   : mod_authors,
+                'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
+                'MixinConfigs'            : 'modelextension.mixins.json'
+        ])
+    }
+
+    
+    finalizedBy 'reobfJar'
+}
+
+
+publishing {
+    publications {
+        register('mavenJava', MavenPublication) {
+            artifact jar
+        }
+    }
+    repositories {
+        maven {
+            url "file://${project.projectDir}/mcmodsrepo"
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8' 
+}
